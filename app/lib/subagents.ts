@@ -224,7 +224,7 @@ export function aggregateSessionSubagents(
       if (!ev.subagent) continue;
 
       let nextStatus = resolveSubagentStatus(ev.subagent.status);
-      if (nextStatus === "running" && msg.status === "aborted") {
+      if (nextStatus === "running" && msg.status === "aborted" && !ev.subagent.delegated) {
         nextStatus = "interrupted";
       }
 

@@ -796,7 +796,11 @@ export class ApiRouter {
           const task = this.store.getTaskRow(parts[1]);
           const session = this.store.getTaskChatSession(task.id);
           if (!session) return { session: null, messages: [] };
-          const messages = this.store.listChatMessages(task.project_id, session.id);
+          const messages = this.chatRuns.reconcileDelegatedEvents(
+            task.project_id,
+            session.id,
+            this.store.listChatMessages(task.project_id, session.id),
+          );
           const activeRunId = this.chatRuns.getActiveRunId(session.id);
           return {
             session: activeRunId ? { ...session, active_run_id: activeRunId } : session,
@@ -2706,7 +2710,11 @@ export class ApiRouter {
       if (method === "GET") {
         return this.store.transaction(false, () => {
           const session = this.store.getChatSession(projectInfo.id, sessionId);
-          const messages = this.store.listChatMessages(projectInfo.id, sessionId);
+          const messages = this.chatRuns.reconcileDelegatedEvents(
+            projectInfo.id,
+            sessionId,
+            this.store.listChatMessages(projectInfo.id, sessionId),
+          );
           const activeRunId = this.chatRuns.getActiveRunId(sessionId);
           return { session: activeRunId ? { ...session, active_run_id: activeRunId } : session, messages };
         });

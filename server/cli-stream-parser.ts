@@ -405,6 +405,9 @@ export function finalizeTurnSubagents(
   const nextSubagentStatus = outcome === "aborted" ? "interrupted" : "unknown";
   return events.map((ev) => {
     if (!ev.subagent || ev.subagent.status !== "running") return ev;
+    // Cross-harness delegated subagents run in independent child sessions and survive
+    // parent turn aborts (e.g. follow-up prompts); their status is synced from the child session.
+    if (ev.subagent.delegated) return ev;
     return {
       ...ev,
       status: "error",

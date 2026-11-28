@@ -4589,4 +4589,28 @@ export class Store {
       ...(patch.stop_reason && { stop_reason: patch.stop_reason }),
     });
   }
+
+  upsertChatMessageToolEvent(messageId: string, event: ChatToolEvent): boolean {
+    const row = this.db
+      .prepare("SELECT session_id, events_json FROM chat_messages WHERE id = ?")
+      .get(messageId) as { session_id: string; events_json: string } | undefined;
+    if (!row) return false;
+    let events: ChatToolEvent[] = [];
+    try {
+      const parsed = JSON.parse(row.events_json);
+      if (Array.isArray(parsed)) events = parsed as ChatToolEvent[];
+    } catch {
+      events = [];
+    }
+    const idx = events.findIndex((item) => item && item.id === event.id);
+    if (idx >= 0) {
+      events[idx] = event;
+    } else if (events.length < 1000) {
+      events.push(event);
+    }
+    this.db
+      .prepare("UPDATE chat_messages SET events_json = ? WHERE id = ?")
+      .run(JSON.stringify(events), messageId);
+    return true;
+  }
 }

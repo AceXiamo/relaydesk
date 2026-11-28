@@ -113,6 +113,7 @@ interface DelegatedRunEntry {
   childSessionId: string;
   parentSessionId: string;
   parentRunId: string;
+  sourceAssistantMessageId: string;
   toolEventId: string;
   runtime: ChatRuntime;
   model: string;
@@ -960,13 +961,122 @@ export class ChatRunManager {
 
   private emitDelegatedToolUpdate(
     parentSessionId: string,
-    parentRunId: string,
+    sourceAssistantMessageId: string,
     event: ChatToolEvent,
+    options?: { persist?: boolean },
   ): void {
     const parentRun = this.runs.get(parentSessionId);
-    if (parentRun && parentRun.id === parentRunId) {
+    if (parentRun) {
       this.emit(parentRun, { type: "tool", event });
     }
+    if (options?.persist || !parentRun || parentRun.assistantMessageId !== sourceAssistantMessageId) {
+      try {
+        this.store.upsertChatMessageToolEvent(sourceAssistantMessageId, event);
+      } catch {
+        // Non-fatal snapshot sync failure
+      }
+    }
+  }
+
+  reconcileDelegatedEvents(
+    projectId: string,
+    parentSessionId: string,
+    messages: ChatMessageRecord[],
+  ): ChatMessageRecord[] {
+    const hasDelegated = messages.some((msg) =>
+      msg.events?.some((ev) => Boolean(ev.subagent?.delegated && ev.subagent.session_id)),
+    );
+    if (!hasDelegated) return messages;
+
+    const children = this.store.listChildChatSessions(projectId, parentSessionId);
+    if (children.length === 0) return messages;
+    const childMap = new Map(children.map((child) => [child.id, child]));
+    const statusCache = new Map<
+      string,
+      {
+        status: NonNullable<ChatToolEvent["subagent"]>["status"];
+        activity?: string;
+        output?: string;
+      }
+    >();
+
+    const resolveChildState = (childId: string) => {
+      const cached = statusCache.get(childId);
+      if (cached) return cached;
+      const child = childMap.get(childId);
+      if (!child) return null;
+      const activeChild = this.runs.get(child.id);
+      const running = Boolean(activeChild) || this.isRunning(child.id);
+      let nextStatus: NonNullable<ChatToolEvent["subagent"]>["status"];
+      let activity: string | undefined;
+      let output: string | undefined;
+      if (running) {
+        nextStatus = "running";
+        activity = activeChild?.statusLine || undefined;
+      } else {
+        const childMessages = this.store.listChatMessages(projectId, child.id);
+        const lastAssistant = [...childMessages].reverse().find((m) => m.role === "assistant");
+        if (lastAssistant?.status === "aborted") {
+          nextStatus = "interrupted";
+          activity = lastAssistant.error_reason || "已中断";
+          output = lastAssistant.content || lastAssistant.error_reason || undefined;
+        } else if (lastAssistant?.status === "error" || child.status === "error") {
+          nextStatus = "error";
+          activity = lastAssistant?.error_reason || "执行失败";
+          output = lastAssistant?.content || lastAssistant?.error_reason || undefined;
+        } else if (lastAssistant) {
+          nextStatus = "done";
+          activity = "已完成";
+          output = lastAssistant.content || undefined;
+        } else {
+          nextStatus = "unknown";
+        }
+      }
+      const resolved = { status: nextStatus, activity, output };
+      statusCache.set(childId, resolved);
+      return resolved;
+    };
+
+    return messages.map((msg) => {
+      if (!msg.events?.length) return msg;
+      let changed = false;
+      const nextEvents = msg.events.map((ev) => {
+        if (!ev.subagent?.delegated || !ev.subagent.session_id) return ev;
+        const resolved = resolveChildState(ev.subagent.session_id);
+        if (!resolved) return ev;
+        const nextToolStatus: ChatToolEvent["status"] =
+          resolved.status === "done"
+            ? "done"
+            : resolved.status === "error" || resolved.status === "interrupted"
+              ? "error"
+              : "running";
+        const nextActivity = resolved.activity || ev.subagent.activity;
+        const nextOutput =
+          resolved.output && (!ev.output || resolved.status !== ev.subagent.status)
+            ? resolved.output.slice(0, 8000)
+            : ev.output;
+        if (
+          ev.subagent.status === resolved.status &&
+          ev.status === nextToolStatus &&
+          ev.subagent.activity === nextActivity &&
+          ev.output === nextOutput
+        ) {
+          return ev;
+        }
+        changed = true;
+        return {
+          ...ev,
+          status: nextToolStatus,
+          ...(nextOutput ? { output: nextOutput } : {}),
+          subagent: {
+            ...ev.subagent,
+            status: resolved.status,
+            ...(nextActivity ? { activity: nextActivity.slice(0, 500) } : {}),
+          },
+        };
+      });
+      return changed ? { ...msg, events: nextEvents } : msg;
+    });
   }
 
   async handleDelegateRpc(ctx: {
@@ -1070,9 +1180,11 @@ export class ChatRunManager {
         },
       });
 
+      const sourceAssistantMessageId = parentRun.assistantMessageId;
+
       this.emitDelegatedToolUpdate(
         parentSession.id,
-        runId,
+        sourceAssistantMessageId,
         buildMirroredEvent("running", latestActivity),
       );
 
@@ -1092,7 +1204,7 @@ export class ChatRunManager {
                   latestActivity = summary;
                   this.emitDelegatedToolUpdate(
                     parentSession.id,
-                    runId,
+                    sourceAssistantMessageId,
                     buildMirroredEvent("running", latestActivity),
                   );
                 }
@@ -1100,7 +1212,7 @@ export class ChatRunManager {
                 latestActivity = ev.message;
                 this.emitDelegatedToolUpdate(
                   parentSession.id,
-                  runId,
+                  sourceAssistantMessageId,
                   buildMirroredEvent("running", latestActivity),
                 );
               } else if (ev.type === "done") {
@@ -1112,18 +1224,24 @@ export class ChatRunManager {
                       : "done";
                 this.emitDelegatedToolUpdate(
                   parentSession.id,
-                  runId,
+                  sourceAssistantMessageId,
                   buildMirroredEvent(
                     finalStatus,
-                    finalStatus === "done" ? "已完成" : ev.message.error_reason || "执行结束",
+                    finalStatus === "done"
+                      ? "已完成"
+                      : finalStatus === "interrupted"
+                        ? "已中断"
+                        : ev.message.error_reason || "执行结束",
                     ev.message.content || ev.message.error_reason,
                   ),
+                  { persist: true },
                 );
               } else if (ev.type === "error") {
                 this.emitDelegatedToolUpdate(
                   parentSession.id,
-                  runId,
+                  sourceAssistantMessageId,
                   buildMirroredEvent("error", ev.error || "执行失败", ev.error),
+                  { persist: true },
                 );
               }
             },
@@ -1131,7 +1249,12 @@ export class ChatRunManager {
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : "无法启动子代理";
-        this.emitDelegatedToolUpdate(parentSession.id, runId, buildMirroredEvent("error", msg, msg));
+        this.emitDelegatedToolUpdate(
+          parentSession.id,
+          sourceAssistantMessageId,
+          buildMirroredEvent("error", msg, msg),
+          { persist: true },
+        );
         throw err;
       }
 
@@ -1139,6 +1262,7 @@ export class ChatRunManager {
         childSessionId: childSession.id,
         parentSessionId: parentSession.id,
         parentRunId: runId,
+        sourceAssistantMessageId,
         toolEventId,
         runtime,
         model: childSession.model,
@@ -1220,7 +1344,29 @@ export class ChatRunManager {
     }
 
     if (action === "cancel_delegated_task") {
+      const entry = this.delegatedRuns.get(childSession.id);
       this.forceAbortSession(childSession.id);
+      if (entry) {
+        this.emitDelegatedToolUpdate(
+          entry.parentSessionId,
+          entry.sourceAssistantMessageId,
+          {
+            id: entry.toolEventId,
+            tool: `delegate:${entry.runtime}`,
+            summary: entry.title,
+            status: "error",
+            subagent: {
+              status: "interrupted",
+              activity: "已中止",
+              session_id: childSession.id,
+              runtime: entry.runtime,
+              ...(entry.model ? { model: entry.model } : {}),
+              delegated: true,
+            },
+          },
+          { persist: true },
+        );
+      }
       return {
         session_id: childSession.id,
         status: "aborted",
