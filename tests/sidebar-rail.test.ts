@@ -204,6 +204,8 @@ describe("Sidebar Icon Rail & compact dual-ring accounts", () => {
         windows: [
           { label: "Gemini 5-hour", remainingPercent: 95, resetsAt: null },
           { label: "Gemini weekly", remainingPercent: 60, resetsAt: null },
+          { label: "Claude & GPT · 5h", remainingPercent: 12, resetsAt: null },
+          { label: "Claude & GPT · 7d", remainingPercent: 34, resetsAt: null },
         ],
       }),
       makeAccount({
@@ -272,6 +274,14 @@ describe("Sidebar Icon Rail & compact dual-ring accounts", () => {
       document.body.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
     });
     expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+    const geminiButton = document.querySelectorAll<HTMLButtonElement>("button[aria-haspopup='dialog']")[1]!;
+    await user.click(geminiButton);
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("95%");
+    expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("Claude & GPT");
+    act(() => root.render(createElement(SidebarAccounts, { accounts })));
+    expect(document.querySelector('[aria-label="Gemini Claude & GPT · 5h 剩余额度"]')?.getAttribute("aria-valuenow")).toBe("12");
+    expect(document.querySelector('[aria-label="Gemini Claude & GPT · 7d 剩余额度"]')?.getAttribute("aria-valuenow")).toBe("34");
   });
 
   it("handles unverified, unavailable, error retry, loading, and empty states in compact mode", async () => {

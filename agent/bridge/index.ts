@@ -957,7 +957,7 @@ export async function startBridgeDaemon(o: BridgeDaemonOptions): Promise<{ close
       /* Partial config saves must not publish secrets or crash the daemon. */
     }
   }
-  const accountReaders = { codex: readCodexAccount, gemini: readGeminiAccount };
+  const accountReaders = { codex: readCodexAccount, gemini: () => readGeminiAccount(config.runtimes?.agy?.bin) };
   const busyReaders = new Set<AccountProvider>();
   async function publishAccount(socket: WebSocket, provider: AccountProvider) {
     // Keep a stuck reader single-flight even across reconnects and after its deadline.

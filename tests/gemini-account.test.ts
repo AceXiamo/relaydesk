@@ -10,6 +10,7 @@ let closeServer: (() => Promise<void>) | undefined;
 beforeEach(async () => {
   home = await mkdtemp(join(tmpdir(), "gemini-account-"));
   vi.stubEnv("HOME", home);
+  vi.stubEnv("PATH", home);
 });
 afterEach(async () => {
   await closeServer?.();
@@ -21,20 +22,27 @@ afterEach(async () => {
 const user = { name: "Example", email: "Example@test.invalid", profilePictureUrl: "data:image/png;base64,iVBORw0KGgo=",
   userTier: { name: "Google AI Ultra" }, planStatus: { planInfo: { planName: "Pro" } } };
 const resetTime = "2030-11-23T12:00:00Z";
-const summary = { response: { groups: [
-  { displayName: "Gemini Models", buckets: [
-    { bucketId: "gemini-weekly", window: "weekly", remainingFraction: 0, resetTime },
-    { bucketId: "gemini-5h", window: "5h", remainingFraction: 0.905, resetTime },
-    { bucketId: "3p-weekly", window: "weekly", remainingFraction: 1 },
-  ] }, { displayName: "Claude and GPT models", buckets: [{ bucketId: "3p-5h", window: "5h", remainingFraction: 1 }] },
-] } };
+const summary = { command: { name: "usage", data: { groups: [
+  { name: "Gemini Models", buckets: [
+    { id: "gemini-weekly", remaining_fraction: 0, reset_time: resetTime },
+    { id: "gemini-5h", remaining_fraction: 0.905, reset_time: resetTime },
+  ] }, { name: "Claude and GPT models", buckets: [
+    { id: "3p-weekly", remaining_fraction: 0.38, reset_time: resetTime },
+    { id: "3p-5h", remaining_fraction: 1, reset_time: "1970-01-01T00:00:00Z" },
+  ] },
+] } } };
 
 async function daemon(users: unknown[], quota: unknown) {
+  if (quota) {
+    await writeFile(join(home, "agy"), `#!/bin/sh
+[ "$*" = "-p /usage --output-format json" ] || exit 1
+printf '%s' '${JSON.stringify(quota)}'
+`, { mode: 0o755 });
+  }
   const server = createServer((req, res) => {
     const prefix = "/exa.language_server_pb.LanguageServerService/";
     if (req.method !== "POST" || req.headers["x-codeium-csrf-token"] !== "fixture") res.writeHead(403).end();
     else if (req.url === `${prefix}GetUserStatus`) res.end(JSON.stringify({ userStatus: users.shift() }));
-    else if (req.url === `${prefix}RetrieveUserQuotaSummary` && quota) res.end(JSON.stringify(quota));
     else res.writeHead(404).end();
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -46,13 +54,15 @@ async function daemon(users: unknown[], quota: unknown) {
   await writeFile(join(dir, `hub_${address.port}.json`), JSON.stringify({ httpPort: address.port, csrfToken: "fixture", pid: process.pid }));
 }
 
-it("reads the profile and both Gemini windows from the same daemon", async () => {
+it("reads the daemon profile and both quota groups from the CLI", async () => {
   await daemon([user, user], summary);
   expect(await readGeminiAccount()).toEqual({ id: expect.stringMatching(/^gemini:[0-9a-f]{64}$/),
     service: "Gemini", identity: "example@test.invalid", name: user.name, plan: "Ultra", avatarUrl: user.profilePictureUrl,
     status: "ready", windows: [
       { label: "Gemini 5-hour", remainingPercent: 91, resetsAt: "2030-11-23T12:00:00.000Z" },
       { label: "Gemini weekly", remainingPercent: 0, resetsAt: "2030-11-23T12:00:00.000Z" },
+      { label: "Claude & GPT · 5h", remainingPercent: 100, resetsAt: null },
+      { label: "Claude & GPT · 7d", remainingPercent: 38, resetsAt: "2030-11-23T12:00:00.000Z" },
     ] });
 });
 it("withholds quota when the account changes during the read", async () => {

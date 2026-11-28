@@ -474,7 +474,10 @@ function CompactAccountGaugeItem({
   const open = hovered || pinned;
 
   const { plan, subtitle, headerTitle } = getAccountDisplayMeta(account, preferIdentitySubtitle);
-  const { outer, inner } = selectDualRingWindows(account.service, account.windows ?? []);
+  const compactWindows = (account.windows ?? []).filter(window =>
+    account.service !== "Gemini" || !window.label.startsWith("Claude & GPT · "),
+  );
+  const { outer, inner } = selectDualRingWindows(account.service, compactWindows);
   const outerPercent = outer ? clampQuotaPercent(outer.remainingPercent) : null;
   const innerPercent = inner ? clampQuotaPercent(inner.remainingPercent) : null;
   const outerTone = getQuotaTone(outerPercent);
@@ -876,9 +879,9 @@ function CompactAccountGaugeItem({
               </div>
             </div>
 
-            {account.status === "ready" && account.windows?.length ? (
+            {account.status === "ready" && compactWindows.length ? (
               <div className="mt-2 space-y-2">
-                {account.windows.map((window, index) => (
+                {compactWindows.map((window, index) => (
                   <QuotaWindowBar
                     key={`${window.label}-${index}`}
                     service={account.service}
@@ -907,7 +910,7 @@ function CompactAccountGaugeItem({
               </div>
             )}
 
-            {(account.identity || account.nodeName || (account.status === "ready" && account.windows?.length > 0)) && (
+            {(account.identity || account.nodeName || (account.status === "ready" && compactWindows.length > 0)) && (
               <div className="mt-2 pt-2 border-t border-[var(--border-subtle)] space-y-1 text-[10.5px] leading-snug text-[var(--text-muted)] select-text">
                 {account.identity && (
                   <div className="flex items-center gap-1.5 min-w-0">
@@ -925,9 +928,9 @@ function CompactAccountGaugeItem({
                     </span>
                   </div>
                 )}
-                {account.status === "ready" && account.windows?.length > 0 && (
+                {account.status === "ready" && compactWindows.length > 0 && (
                   <div className="pt-0.5 space-y-0.5">
-                    {account.windows.map((window, index) => (
+                    {compactWindows.map((window, index) => (
                       <div
                         key={`pop-detail-${window.label}-${index}`}
                         className="flex items-center justify-between gap-2 text-[10px] tabular-nums"

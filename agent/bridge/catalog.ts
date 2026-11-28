@@ -103,7 +103,7 @@ async function onPath(name: string): Promise<boolean> {
   return false;
 }
 
-async function resolveRuntimeBin(runtime: ChatRuntime, configured: string | undefined, homeDir: string): Promise<string> {
+export async function resolveRuntimeBin(runtime: ChatRuntime, configured: string | undefined, homeDir: string): Promise<string> {
   if (configured) return configured;
   if (runtime === "agy" && !(await onPath("agy"))) {
     const localInstall = join(homeDir, ".local", "bin", "agy");
